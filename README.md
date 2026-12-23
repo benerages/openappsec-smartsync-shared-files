@@ -2,7 +2,7 @@
 
 ## This fork
 
-`docker build -f build/package/Dockerfile -t openappsec-smartsync-shared-files .` builds the image (x64). `ghcr.io/benerages/openappsec-smartsync-shared-files` has the finished one; it replaces `ghcr.io/openappsec/smartsync-shared-files` without other changes.
+`docker build -f build/package/Dockerfile -t openappsec-smartsync-shared-files .` builds the image. `ghcr.io/benerages/openappsec-smartsync-shared-files` has the finished one, for x64; it replaces `ghcr.io/openappsec/smartsync-shared-files` without other changes.
 
 Changes to upstream:
 

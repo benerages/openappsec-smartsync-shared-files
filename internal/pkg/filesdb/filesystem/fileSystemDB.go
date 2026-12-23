@@ -49,8 +49,9 @@ type Adapter struct {
 	root string
 	ttl  time.Duration
 
-	lock     sync.Mutex // for writing and removing files, and for expiring
-	expiring map[string]bool
+	lock sync.Mutex // for moving and removing files, and for expiring
+	// the files that will expire; if the time of a file lies in the future, with this time
+	expiring map[string]time.Time
 }
 
 // Configuration service interface for fetching config
@@ -66,6 +67,10 @@ func NewAdapter(conf Configuration) (*Adapter, error) {
 		return &Adapter{}, err
 	}
 	ttl, err := conf.GetDuration(fsConfigTTL)
+	if err != nil {
+		return &Adapter{}, err
+	}
+	root, err = filepath.Abs(root) // the paths below it are compared with it
 	if err != nil {
 		return &Adapter{}, err
 	}
@@ -90,7 +95,9 @@ func (a *Adapter) cleanup() {
 				return nil
 			}
 			if d.IsDir() {
-				directories = append(directories, path)
+				if a.mayRemove(path) {
+					directories = append(directories, path)
+				}
 			} else if models.IsTempFile("/" + strings.TrimPrefix(path, a.root)) {
 				tempFiles = append(tempFiles, path)
 			}
@@ -108,23 +115,29 @@ func (a *Adapter) cleanup() {
 		a.expireLater(filePath)
 		a.lock.Unlock()
 	}
-	for i := len(directories) - 1; i > 0; i-- { // the inner ones first, and not the root
+	for i := len(directories) - 1; i >= 0; i-- { // the inner ones first
 		a.lock.Lock()
 		_ = os.Remove(directories[i]) // only works if it is empty
 		a.lock.Unlock()
 	}
 }
 
+// mayRemove returns whether a directory goes when it is empty: not the root, nor what belongs to the file system or to
+// writeUnfinished, which does not hold the lock
+func (a *Adapter) mayRemove(dir string) bool {
+	return len(dir) > len(a.root) && dir != a.root+unfinishedDir && dir != a.root+"lost+found"
+}
+
 // expireLater removes a file when its time to live is over, counted from the last time it was written.
 // The caller holds the lock.
 func (a *Adapter) expireLater(path string) {
-	if a.expiring[path] {
+	if _, ok := a.expiring[path]; ok {
 		return // the running check sees the new time
 	}
 	if a.expiring == nil {
-		a.expiring = map[string]bool{}
+		a.expiring = map[string]time.Time{}
 	}
-	a.expiring[path] = true
+	a.expiring[path] = time.Time{}
 	go func() {
 		for {
 			wait := a.removeExpired(path)
@@ -150,17 +163,14 @@ func (a *Adapter) removeExpired(path string) time.Duration {
 	defer a.lock.Unlock()
 	info, err := os.Stat(path)
 	if err == nil {
-		ttl := a.timeToLive(path)
-		wait := ttl - time.Since(info.ModTime())
-		if wait > ttl { // written in the future: the clock was set back, so the time counts from now
-			now := time.Now()
-			if err := os.Chtimes(path, now, now); err != nil {
-				log.Warnf("failed to set the time of file %v. err: %v", path, err)
+		ttl, age := a.timeToLive(path), time.Since(info.ModTime())
+		if age < 0 { // the clock was set back, so the time counts from now
+			if !a.expiring[path].Equal(info.ModTime()) {
+				a.expiring[path] = info.ModTime()
+				return ttl
 			}
-			return ttl
-		}
-		if wait > 0 {
-			return wait
+		} else if age < ttl {
+			return ttl - age
 		}
 		log.Debugf("ttl expired for file: %v", path)
 		err = os.Remove(path)
@@ -169,7 +179,7 @@ func (a *Adapter) removeExpired(path string) time.Duration {
 		log.Warnf("failed to remove file %v. err: %v", path, err)
 	}
 	delete(a.expiring, path)
-	for dir := filepath.Dir(path); len(dir) > len(a.root); dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(path); a.mayRemove(dir); dir = filepath.Dir(dir) {
 		if os.Remove(dir) != nil {
 			break // not empty
 		}
@@ -179,11 +189,17 @@ func (a *Adapter) removeExpired(path string) time.Duration {
 
 // fullPath returns the path in the file system for a path of a request
 func (a *Adapter) fullPath(path string) (string, error) {
-	path = strings.TrimLeft(path, "/")
-	if path != "" && !filepath.IsLocal(path) || strings.HasPrefix(filepath.Clean(path)+"/", unfinishedDir+"/") {
+	clean := filepath.Clean(strings.TrimLeft(path, "/"))
+	if !filepath.IsLocal(clean) || strings.HasPrefix(clean+"/", unfinishedDir+"/") {
 		return "", errors.Errorf("invalid path %q", path).SetClass(errors.ClassNotFound)
 	}
-	return a.root + path, nil
+	if clean == "." {
+		return a.root, nil
+	}
+	if strings.HasSuffix(path, "/") { // all of a directory
+		clean += "/"
+	}
+	return a.root + clean, nil
 }
 
 // withPrefix returns the files and directories whose paths start like this
@@ -227,7 +243,8 @@ func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models
 				if os.IsNotExist(err) {
 					return nil // expired in the meantime
 				}
-				if os.IsPermission(err) {
+				// only below what was asked for; without d not even the kind of the match is known
+				if os.IsPermission(err) && d != nil && path != fullPrefix {
 					log.WithContext(ctx).Warnf("list skips %v: %v", path, err) // such as lost+found
 					return nil
 				}

@@ -1,47 +1,23 @@
-############################
-# STEP 1 build executable binary
-############################
-# golang alpine 1.18
-FROM golang:1.18-alpine as builder
-
-# RUN mkdir /app
-WORKDIR /app
-
-COPY . . 
-
-# Fetch dependencies.
-# Using go mod.
-
+# The storage of SmartSync, the tuning service and the agents.
+#
+#   docker build -f build/package/Dockerfile -t openappsec-smartsync-shared-files .
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY dependencies ./dependencies
 RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/server/
 
-
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -a -installsuffix cgo -o /go/bin/app ./cmd/server/
-
-############################
-# STEP 2 build a small image
-############################
-# alpine linux 3.13.6
-FROM alpine@sha256:e15947432b813e8ffa90165da919953e2ce850bef511a0ad1287d7cb86de84b5
-
-# Copy our static executable
-COPY --from=builder /go/bin/app /go/bin/app
-
-# Copy configuration files
-COPY --from=builder /app/configs/* ./configs/
-
-# Create appuser so as not to run as root
-RUN adduser -D -g '' appuser
-
-RUN apk add libcap
-RUN setcap CAP_NET_BIND_SERVICE=+eip /go/bin/app
-
-# Use an unprivileged user.
+FROM alpine:3.24
+RUN apk upgrade --no-cache && apk add --no-cache libcap-setcap && adduser -D -g '' appuser
+COPY --from=build /out/app /go/bin/app
+# port 80 without root
+RUN setcap cap_net_bind_service=+ep /go/bin/app && apk del --no-cache libcap-setcap
+COPY configs/ /configs/
+COPY LICENSE /licenses/
+LABEL org.opencontainers.image.source=https://github.com/benerages/openappsec-smartsync-shared-files \
+      org.opencontainers.image.licenses=Apache-2.0
 USER appuser
-
-# Port on which the service will be exposed.
-EXPOSE 80
-EXPOSE 8080
-
-# Run the app binary.
+EXPOSE 80 8080
 ENTRYPOINT ["/go/bin/app"]

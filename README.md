@@ -1,3 +1,20 @@
+> **Unofficial fork.** This is a fork of [openappsec/smartsync-shared-files](https://github.com/openappsec/smartsync-shared-files), maintained for use with [openappsec-ui](https://github.com/benerages/openappsec-ui) and local management. It is not affiliated with or supported by Check Point. Please report problems with this fork here, not upstream.
+
+## This fork
+
+`docker build -f build/package/Dockerfile -t openappsec-smartsync-shared-files .` builds the image (x64). `ghcr.io/benerages/openappsec-smartsync-shared-files` has the finished one; it replaces `ghcr.io/openappsec/smartsync-shared-files` without other changes.
+
+Changes to upstream:
+
+- Temporary files are kept for 4 hours instead of 2 (`FILESYSTEM_DB_TTL`). SmartSync reads the data for the next window about 2 hours after writing it, so it was often just gone.
+- A file that is written again is kept for the full time from then on.
+- A file that expires while a list is made no longer shortens the list or stops the service.
+- Paths and prefixes of requests are checked.
+- Built with current versions of Go and Alpine, and with updated libraries. Upstream uses Go 1.18 and Alpine 3.13, which no longer get fixes.
+- `.github/`: unit tests, a test with the other services, and the image.
+
+---
+
 <div align=center>
 <img src="https://i2-s3-ui-static-content-prod-10.s3.eu-west-1.amazonaws.com/elpis/tree-no-bg-256.png" width="100" height="100"> 
 <h1>openappsec/smartsync-shared-files</h1>

@@ -96,9 +96,7 @@ func TestCarryOnIsKeptLonger(t *testing.T) {
 	}
 	for age, want := range map[time.Duration]string{time.Hour: "carry-on", 27 * time.Hour: "carry-on", 29 * time.Hour: ""} {
 		written := time.Now().Add(-age)
-		if err := os.WriteFile(root+carryOn, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		write(t, root+carryOn, written) // also creates the directory, which goes with its last file
 		for _, path := range []string{carryOn, other} {
 			_ = os.Chtimes(root+path, written, written) // the other one is gone after the first time
 			a.removeExpired(root + path)

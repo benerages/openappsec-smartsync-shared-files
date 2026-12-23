@@ -16,11 +16,13 @@ package filesystem
 
 import (
 	"context"
+	stderrors "errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"openappsec.io/errors"
@@ -36,6 +38,10 @@ const (
 	// SmartSync looks for data with too few sources in the windows of the last 24 hours, and at the end of a window.
 	carryOnFile = "/msrv/carry-on.data"
 	carryOnTTL  = 28 * time.Hour
+
+	// Files are written here first and then moved, so that nobody reads half a file, and a full disk destroys nothing.
+	// What a crash leaves here expires like other temporary files.
+	unfinishedDir = ".unfinished"
 )
 
 // Adapter for filesystem ops on local drive
@@ -72,10 +78,10 @@ func NewAdapter(conf Configuration) (*Adapter, error) {
 	return a, nil
 }
 
-// cleanup lets the temporary files expire that a previous run has left
+// cleanup lets the temporary files expire that a previous run has left, and removes empty directories
 func (a *Adapter) cleanup() {
 	log.Infof("clean up root directory")
-	tempFiles := make([]string, 0)
+	var tempFiles, directories []string
 	err := filepath.WalkDir(
 		a.root,
 		func(path string, d fs.DirEntry, err error) error {
@@ -83,7 +89,9 @@ func (a *Adapter) cleanup() {
 				log.Warnf("cleanup skips %v: %v", path, err)
 				return nil
 			}
-			if !d.IsDir() && models.IsTempFile(path) {
+			if d.IsDir() {
+				directories = append(directories, path)
+			} else if models.IsTempFile("/" + strings.TrimPrefix(path, a.root)) {
 				tempFiles = append(tempFiles, path)
 			}
 			return nil
@@ -94,10 +102,15 @@ func (a *Adapter) cleanup() {
 	}
 	log.Debug("cleanup list is ready")
 	time.Sleep(a.ttl)
-	log.Infof("removing files: %v", tempFiles)
+	log.Infof("checking %v temporary files", len(tempFiles))
 	for _, filePath := range tempFiles {
 		a.lock.Lock()
 		a.expireLater(filePath)
+		a.lock.Unlock()
+	}
+	for i := len(directories) - 1; i > 0; i-- { // the inner ones first, and not the root
+		a.lock.Lock()
+		_ = os.Remove(directories[i]) // only works if it is empty
 		a.lock.Unlock()
 	}
 }
@@ -138,8 +151,16 @@ func (a *Adapter) removeExpired(path string) time.Duration {
 	info, err := os.Stat(path)
 	if err == nil {
 		ttl := a.timeToLive(path)
-		if wait := ttl - time.Since(info.ModTime()); wait > 0 {
-			return min(wait, ttl) // more than the time to live: the clock was set back
+		wait := ttl - time.Since(info.ModTime())
+		if wait > ttl { // written in the future: the clock was set back, so the time counts from now
+			now := time.Now()
+			if err := os.Chtimes(path, now, now); err != nil {
+				log.Warnf("failed to set the time of file %v. err: %v", path, err)
+			}
+			return ttl
+		}
+		if wait > 0 {
+			return wait
 		}
 		log.Debugf("ttl expired for file: %v", path)
 		err = os.Remove(path)
@@ -148,19 +169,41 @@ func (a *Adapter) removeExpired(path string) time.Duration {
 		log.Warnf("failed to remove file %v. err: %v", path, err)
 	}
 	delete(a.expiring, path)
+	for dir := filepath.Dir(path); len(dir) > len(a.root); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			break // not empty
+		}
+	}
 	return 0
 }
-
-// globEscape makes filepath.Glob take a prefix literally
-var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
 // fullPath returns the path in the file system for a path of a request
 func (a *Adapter) fullPath(path string) (string, error) {
 	path = strings.TrimLeft(path, "/")
-	if path != "" && !filepath.IsLocal(path) {
+	if path != "" && !filepath.IsLocal(path) || strings.HasPrefix(filepath.Clean(path)+"/", unfinishedDir+"/") {
 		return "", errors.Errorf("invalid path %q", path).SetClass(errors.ClassNotFound)
 	}
 	return a.root + path, nil
+}
+
+// withPrefix returns the files and directories whose paths start like this
+func (a *Adapter) withPrefix(fullPrefix string) ([]string, error) {
+	end := strings.LastIndex(fullPrefix, "/") + 1
+	dir, start := fullPrefix[:end], fullPrefix[end:]
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) || stderrors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), start) && dir+entry.Name() != a.root+unfinishedDir {
+			matches = append(matches, dir+entry.Name())
+		}
+	}
+	return matches, nil
 }
 
 // GetFilesList return a list of files with their last modified time
@@ -170,7 +213,7 @@ func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models
 	if err != nil {
 		return []models.FileMetadata{}, err
 	}
-	matches, err := filepath.Glob(globEscape.Replace(fullPrefix) + "*")
+	matches, err := a.withPrefix(fullPrefix)
 	if err != nil {
 		return []models.FileMetadata{}, err
 	}
@@ -244,12 +287,19 @@ func (a *Adapter) PutFile(ctx context.Context, path string, content []byte, isTe
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil && !os.IsExist(err) {
+	unfinished, err := a.writeUnfinished(content, !isTemp)
+	if err != nil {
+		log.WithContext(ctx).Errorf("failed to write file: %v", err)
 		return err
 	}
-	a.lock.Lock()
+	a.lock.Lock() // so that the directory is not removed in between
 	defer a.lock.Unlock()
-	if err := os.WriteFile(fullPath, content, 0666); err != nil {
+	err = os.MkdirAll(filepath.Dir(fullPath), 0750)
+	if err == nil {
+		err = os.Rename(unfinished, fullPath)
+	}
+	if err != nil {
+		_ = os.Remove(unfinished)
 		log.WithContext(ctx).Errorf("failed to put file: %v", err)
 		return err
 	}
@@ -257,4 +307,33 @@ func (a *Adapter) PutFile(ctx context.Context, path string, content []byte, isTe
 		a.expireLater(fullPath)
 	}
 	return nil
+}
+
+// writeUnfinished writes a new file and returns its path; if that fails, nothing is left
+func (a *Adapter) writeUnfinished(content []byte, sync bool) (string, error) {
+	dir := a.root + unfinishedDir
+	file, err := os.CreateTemp(dir, "*")
+	if os.IsNotExist(err) {
+		if err = os.MkdirAll(dir, 0750); err == nil {
+			file, err = os.CreateTemp(dir, "*")
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = file.Write(content)
+	if err == nil {
+		err = file.Chmod(0644)
+	}
+	if err == nil && sync {
+		err = file.Sync() // a state must also survive a power failure
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
 }

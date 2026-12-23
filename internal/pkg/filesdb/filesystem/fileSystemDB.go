@@ -10,6 +10,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+// Changed in the fork of benerages, see README.md
 
 package filesystem
 
@@ -18,6 +19,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"openappsec.io/errors"
@@ -35,6 +38,9 @@ const (
 type Adapter struct {
 	root string
 	ttl  time.Duration
+
+	lock     sync.Mutex // for writing and removing files, and for expiring
+	expiring map[string]bool
 }
 
 // Configuration service interface for fetching config
@@ -57,50 +63,101 @@ func NewAdapter(conf Configuration) (*Adapter, error) {
 	if err != nil {
 		return &Adapter{}, err
 	}
-	cleanup(root, ttl)
-	return &Adapter{root: root, ttl: ttl}, nil
+	a := &Adapter{root: strings.TrimRight(root, "/") + "/", ttl: ttl}
+	go a.cleanup()
+	return a, nil
 }
 
-func cleanup(root string, ttl time.Duration) {
-	go func(root string, ttl time.Duration) {
-		log.Infof("clean up root directory")
-		tempFiles := make([]string, 0)
-		err := filepath.WalkDir(
-			root,
-			func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d == nil {
-					log.Errorf("fail to cleanup. dirEntry: %+v, err: %v", d, err)
-					return err
-				}
-				if d.IsDir() {
-					return nil
-				}
-				log.Debugf("checking file: %v", path)
-				if models.IsTempFile(path) {
-					tempFiles = append(tempFiles, path)
-				}
+// cleanup lets the temporary files expire that a previous run has left
+func (a *Adapter) cleanup() {
+	log.Infof("clean up root directory")
+	tempFiles := make([]string, 0)
+	err := filepath.WalkDir(
+		a.root,
+		func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				log.Warnf("cleanup skips %v: %v", path, err)
 				return nil
-			},
-		)
-		if err != nil {
-			log.Warnf("failed to cleanup old temp files")
-		}
-		log.Debug("cleanup list is ready")
-		time.Sleep(ttl)
-		log.Infof("removing files: %v", tempFiles)
-		for _, filePath := range tempFiles {
-			err := os.Remove(filePath)
-			if err != nil && !os.IsNotExist(err) {
-				log.Warnf("failed to cleanup file: %v", filePath)
 			}
+			if !d.IsDir() && models.IsTempFile(path) {
+				tempFiles = append(tempFiles, path)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		log.Warnf("failed to cleanup old temp files: %v", err)
+	}
+	log.Debug("cleanup list is ready")
+	time.Sleep(a.ttl)
+	log.Infof("removing files: %v", tempFiles)
+	for _, filePath := range tempFiles {
+		a.lock.Lock()
+		a.expireLater(filePath)
+		a.lock.Unlock()
+	}
+}
+
+// expireLater removes a file when its time to live is over, counted from the last time it was written.
+// The caller holds the lock.
+func (a *Adapter) expireLater(path string) {
+	if a.expiring[path] {
+		return // the running check sees the new time
+	}
+	if a.expiring == nil {
+		a.expiring = map[string]bool{}
+	}
+	a.expiring[path] = true
+	go func() {
+		for {
+			wait := a.removeExpired(path)
+			if wait <= 0 {
+				return
+			}
+			time.Sleep(wait)
 		}
-	}(root, ttl)
+	}()
+}
+
+// removeExpired removes a file if its time to live is over, otherwise it returns the time to wait
+func (a *Adapter) removeExpired(path string) time.Duration {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	info, err := os.Stat(path)
+	if err == nil {
+		if wait := a.ttl - time.Since(info.ModTime()); wait > 0 {
+			return min(wait, a.ttl) // more than the time to live: the clock was set back
+		}
+		log.Debugf("ttl expired for file: %v", path)
+		err = os.Remove(path)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		log.Warnf("failed to remove file %v. err: %v", path, err)
+	}
+	delete(a.expiring, path)
+	return 0
+}
+
+// globEscape makes filepath.Glob take a prefix literally
+var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
+// fullPath returns the path in the file system for a path of a request
+func (a *Adapter) fullPath(path string) (string, error) {
+	path = strings.TrimLeft(path, "/")
+	if path != "" && !filepath.IsLocal(path) {
+		return "", errors.Errorf("invalid path %q", path).SetClass(errors.ClassNotFound)
+	}
+	return a.root + path, nil
 }
 
 // GetFilesList return a list of files with their last modified time
 func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models.FileMetadata, error) {
 	log.WithContext(ctx).Infof("list files with prefix: %v", pathPrefix)
-	matches, err := filepath.Glob(a.root + pathPrefix + "*")
+	fullPrefix, err := a.fullPath(pathPrefix)
+	if err != nil {
+		return []models.FileMetadata{}, err
+	}
+	matches, err := filepath.Glob(globEscape.Replace(fullPrefix) + "*")
 	if err != nil {
 		return []models.FileMetadata{}, err
 	}
@@ -111,10 +168,23 @@ func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models
 		err = filepath.WalkDir(
 			match,
 			func(path string, d fs.DirEntry, err error) error {
+				if os.IsNotExist(err) {
+					return nil // expired in the meantime
+				}
+				if os.IsPermission(err) {
+					log.WithContext(ctx).Warnf("list skips %v: %v", path, err) // such as lost+found
+					return nil
+				}
+				if err != nil {
+					return err
+				}
 				if d.IsDir() {
 					return nil
 				}
 				fileInfo, err := d.Info()
+				if os.IsNotExist(err) {
+					return nil
+				}
 				if err != nil {
 					return err
 				}
@@ -125,6 +195,9 @@ func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models
 				return nil
 			},
 		)
+		if err != nil {
+			return []models.FileMetadata{}, err
+		}
 	}
 	return files, nil
 }
@@ -132,7 +205,11 @@ func (a *Adapter) GetFilesList(ctx context.Context, pathPrefix string) ([]models
 // GetFile return file content
 func (a *Adapter) GetFile(ctx context.Context, path string) ([]byte, error) {
 	log.WithContext(ctx).Debugf("get file: %v", path)
-	data, err := os.ReadFile(a.root + path)
+	fullPath, err := a.fullPath(path)
+	if err != nil {
+		return []byte{}, err
+	}
+	data, err := os.ReadFile(fullPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			log.WithContext(ctx).Warnf("file %v not found", path)
@@ -150,22 +227,21 @@ func (a *Adapter) GetFile(ctx context.Context, path string) ([]byte, error) {
 func (a *Adapter) PutFile(ctx context.Context, path string, content []byte, isTemp bool) error {
 	log.WithContext(ctx).Debugf("put file: %v, length: %v", path, len(content))
 
-	if err := os.MkdirAll(a.root+filepath.Dir(path), 0750); err != nil && !os.IsExist(err) {
+	fullPath, err := a.fullPath(path)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(a.root+path, content, 0666); err != nil {
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0750); err != nil && !os.IsExist(err) {
+		return err
+	}
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if err := os.WriteFile(fullPath, content, 0666); err != nil {
 		log.WithContext(ctx).Errorf("failed to put file: %v", err)
 		return err
 	}
 	if isTemp {
-		go func() {
-			time.Sleep(a.ttl)
-			log.WithContext(ctx).Debugf("ttl expired for file: %v", path)
-			err := os.Remove(a.root + path)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed to remove file %v. err: %v", path, err)
-			}
-		}()
+		a.expireLater(fullPath)
 	}
 	return nil
 }

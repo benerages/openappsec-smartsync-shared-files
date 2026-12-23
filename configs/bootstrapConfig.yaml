@@ -10,7 +10,7 @@ tracer:
   enabled: false
 filesystem_db:
   root: "/db/"
-  ttl: "2h"
+  ttl: "4h" # SmartSync reads data for the next window 2 hours after writing it
 errors:
   filepath: "configs/error-responses.json"
   code: 1111

@@ -78,6 +78,34 @@ func TestListNames(t *testing.T) {
 	}
 }
 
+func TestCarryOnIsKeptLonger(t *testing.T) {
+	const ttl = 100 * time.Millisecond
+	a, root := adapter(t, ttl)
+	const carryOn, other = "T/A/Type/Confidence/window_1_1/msrv/carry-on.data", "T/A/Type/Confidence/window_1_1/agent/data.data"
+	for _, path := range []string{carryOn, other} {
+		if err := a.PutFile(context.Background(), path, []byte("x"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for age, want := range map[time.Duration]string{time.Hour: "carry-on", 27 * time.Hour: "carry-on", 29 * time.Hour: ""} {
+		written := time.Now().Add(-age)
+		if err := os.WriteFile(root+carryOn, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{carryOn, other} {
+			_ = os.Chtimes(root+path, written, written) // the other one is gone after the first time
+			a.removeExpired(root + path)
+		}
+		_, carryOnErr := os.Stat(root + carryOn)
+		if _, err := os.Stat(root + other); err == nil {
+			t.Errorf("%v: another temporary file is kept as well", age)
+		}
+		if got := carryOnErr == nil; got != (want != "") {
+			t.Errorf("%v: carried on data is kept: %v", age, got)
+		}
+	}
+}
+
 type config struct{ root string }
 
 func (c config) GetString(string) (string, error)          { return c.root, nil }

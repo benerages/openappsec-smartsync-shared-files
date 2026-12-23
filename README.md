@@ -11,6 +11,9 @@ Changes to upstream:
 - A directory that the service may not read, such as `lost+found`, is left out of a list, and special characters in a prefix are taken literally.
 - A file that expires while a list is made no longer shortens the list or stops the service.
 - Paths and prefixes of requests are checked.
+- A file is written completely before it replaces the old one. With upstream, a full disk or a crash destroys what was learned, and others can read half a file.
+- A directory that is asked for and cannot be read is an error, not an empty list.
+- Temporary files also expire if the clock was wrong when they were written, and empty directories are removed.
 - Built with current versions of Go and Alpine, and with updated libraries. Upstream uses Go 1.18 and Alpine 3.13, which no longer get fixes.
 - `.github/`: unit tests, a test of the running service, and the image.
 
@@ -42,8 +45,8 @@ Instructions how to install golang can be found here: https://go.dev/doc/install
 2. Build using golang
 
 ```bash
- $ git clone https://github.com/openappsec/smartsync-shared-files.git
- $ cd smartsync-shared-files/
+ $ git clone https://github.com/benerages/openappsec-smartsync-shared-files.git
+ $ cd openappsec-smartsync-shared-files/
  $ go build -o server ./cmd/server/main.go
 ```
 
@@ -53,8 +56,8 @@ Instructions how to install golang can be found here: https://go.dev/doc/install
 2. Build docker image using docker client
 
 ```bash
- $ git clone https://github.com/openappsec/smartsync-shared-files.git
- $ cd smartsync-shared-files/
+ $ git clone https://github.com/benerages/openappsec-smartsync-shared-files.git
+ $ cd openappsec-smartsync-shared-files/
  $ docker build -f build/package/Dockerfile . -t smartsync-shared-files
 ```
 

@@ -5,7 +5,7 @@ set -eu
 image=$1
 name=openappsec-service-$$
 clean() {
-  docker rm -f -v "$name-storage" >/dev/null 2>&1 || true
+  docker rm -f -v "$name-storage" "$name-small" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
 }
 trap clean EXIT
@@ -14,6 +14,7 @@ trap 'exit 1' INT TERM
 docker network create --internal "$name" >/dev/null
 docker run -d --name "$name-storage" --network "$name" --network-alias storage \
   -e FILESYSTEM_DB_TTL=5s --tmpfs /db:mode=1777 "$image" >/dev/null
+docker run -d --name "$name-small" --network "$name" --network-alias small --tmpfs /db:mode=1777,size=256k "$image" >/dev/null
 docker run --rm -i --network "$name" python:3-alpine python - <<'EOF' || { docker logs "$name-storage" 2>&1 | tail -n 20; exit 1; }
 import json, sys, time, urllib.error, urllib.request
 
@@ -50,5 +51,18 @@ assert call("GET", STORAGE + "T/A/none")[0] == 404
 assert call("GET", STORAGE + "T/A/tuning/decisions.data", tenant="")[0] == 400
 wait("expiry", lambda: call("GET", STORAGE + "T/A/Type/Confidence/window_1_1/agent/data.data")[0] == 404, 10)
 assert call("GET", STORAGE + "T/A/tuning/decisions.data")[0] == 200, "a decision has expired"
+
+# a full disk: what was stored before stays, and nothing is left of the new file
+SMALL, STATE, WINDOW = "http://small/api/", "T/A/Type/remote/state.data", "T/A/Type/window_1_1/agent/data.data"
+wait("small storage", lambda: call("GET", SMALL + "?list-type=2&prefix=T/")[0] == 200)
+state = {"state": "x" * 50_000}
+assert call("PUT", SMALL + STATE, state)[0] == 200
+for path in STATE, WINDOW:
+    assert call("PUT", SMALL + path, {"new": "y" * 500_000})[0] == 500, path
+status, body = call("GET", SMALL + STATE)
+assert status == 200 and json.loads(body) == state, f"the state is damaged: {status}, {len(body)} bytes"
+status, body = call("GET", SMALL + "?list-type=2&prefix=")
+assert b"<KeyCount>1</KeyCount>" in body, body
+assert call("PUT", SMALL + WINDOW, state)[0] == 200, "the space is not free again"
 print("as expected")
 EOF

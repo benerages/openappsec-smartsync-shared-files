@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"openappsec.io/errors"
+	"openappsec.io/smartsync-shared-files/internal/models"
 )
 
 func adapter(t *testing.T, ttl time.Duration) (*Adapter, string) {
@@ -86,6 +87,12 @@ func TestCarryOnIsKeptLonger(t *testing.T) {
 		if err := a.PutFile(context.Background(), path, []byte("x"), false); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if !models.IsTempFile(carryOn) {
+		t.Error("carried on data is kept for ever")
+	}
+	if got := (&Adapter{ttl: 48 * time.Hour}).timeToLive(root + carryOn); got != 48*time.Hour {
+		t.Errorf("a longer time to live becomes %v", got)
 	}
 	for age, want := range map[time.Duration]string{time.Hour: "carry-on", 27 * time.Hour: "carry-on", 29 * time.Hour: ""} {
 		written := time.Now().Add(-age)

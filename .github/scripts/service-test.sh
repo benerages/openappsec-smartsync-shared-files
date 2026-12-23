@@ -12,8 +12,8 @@ trap clean EXIT
 trap 'exit 1' INT TERM
 
 docker network create --internal "$name" >/dev/null
-docker run -d --name "$name-storage" --network "$name" --network-alias storage --user root \
-  -e FILESYSTEM_DB_TTL=5s --tmpfs /db "$image" >/dev/null
+docker run -d --name "$name-storage" --network "$name" --network-alias storage \
+  -e FILESYSTEM_DB_TTL=5s --tmpfs /db:mode=1777 "$image" >/dev/null
 docker run --rm -i --network "$name" python:3-alpine python - <<'EOF' || { docker logs "$name-storage" 2>&1 | tail -n 20; exit 1; }
 import json, sys, time, urllib.error, urllib.request
 

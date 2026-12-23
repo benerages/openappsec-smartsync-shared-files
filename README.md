@@ -8,10 +8,11 @@ Changes to upstream:
 
 - Temporary files are kept for 4 hours instead of 2 (`FILESYSTEM_DB_TTL`). SmartSync reads the data for the next window about 2 hours after writing it, so it was often just gone.
 - A file that is written again is kept for the full time from then on.
+- A directory that the service may not read, such as `lost+found`, is left out of a list, and special characters in a prefix are taken literally.
 - A file that expires while a list is made no longer shortens the list or stops the service.
 - Paths and prefixes of requests are checked.
 - Built with current versions of Go and Alpine, and with updated libraries. Upstream uses Go 1.18 and Alpine 3.13, which no longer get fixes.
-- `.github/`: unit tests, a test with the other services, and the image.
+- `.github/`: unit tests, a test of the running service, and the image.
 
 ---
 
@@ -30,7 +31,7 @@ open-appsec smartsync-shared-files service provides and interface to physical st
 
 ### Prequisites
 
-In order to build the service process - golang 1.18 must be deployed on build machine.
+In order to build the service process - golang 1.26 or newer must be deployed on build machine.
 Instructions how to install golang can be found here: https://go.dev/doc/install
 
 (The above is not needed when building the service as a container)

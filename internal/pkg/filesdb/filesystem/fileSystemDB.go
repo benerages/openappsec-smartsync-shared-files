@@ -32,6 +32,10 @@ const (
 	fsBaseConfig = "filesystem_db"
 	fsConfigRoot = fsBaseConfig + ".root"
 	fsConfigTTL  = fsBaseConfig + ".ttl"
+
+	// SmartSync looks for data with too few sources in the windows of the last 24 hours, and at the end of a window.
+	carryOnFile = "/msrv/carry-on.data"
+	carryOnTTL  = 28 * time.Hour
 )
 
 // Adapter for filesystem ops on local drive
@@ -119,14 +123,23 @@ func (a *Adapter) expireLater(path string) {
 	}()
 }
 
+// timeToLive returns how long to keep a temporary file
+func (a *Adapter) timeToLive(path string) time.Duration {
+	if strings.HasSuffix(path, carryOnFile) {
+		return max(a.ttl, carryOnTTL)
+	}
+	return a.ttl
+}
+
 // removeExpired removes a file if its time to live is over, otherwise it returns the time to wait
 func (a *Adapter) removeExpired(path string) time.Duration {
 	a.lock.Lock()
 	defer a.lock.Unlock()
 	info, err := os.Stat(path)
 	if err == nil {
-		if wait := a.ttl - time.Since(info.ModTime()); wait > 0 {
-			return min(wait, a.ttl) // more than the time to live: the clock was set back
+		ttl := a.timeToLive(path)
+		if wait := ttl - time.Since(info.ModTime()); wait > 0 {
+			return min(wait, ttl) // more than the time to live: the clock was set back
 		}
 		log.Debugf("ttl expired for file: %v", path)
 		err = os.Remove(path)

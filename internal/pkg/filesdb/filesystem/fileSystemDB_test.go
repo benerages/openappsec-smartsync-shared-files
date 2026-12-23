@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"openappsec.io/errors"
+	"openappsec.io/smartsync-shared-files/internal/models"
 )
 
 func adapter(t *testing.T, ttl time.Duration) (*Adapter, string) {
@@ -75,6 +76,40 @@ func TestListNames(t *testing.T) {
 	}
 	if files, err := a.GetFilesList(ctx, ""); err != nil || len(files) != 4 {
 		t.Errorf("list with an unreadable directory: %v, %v", files, err)
+	}
+}
+
+func TestCarryOnIsKeptLonger(t *testing.T) {
+	const ttl = 100 * time.Millisecond
+	a, root := adapter(t, ttl)
+	const carryOn, other = "T/A/Type/Confidence/window_1_1/msrv/carry-on.data", "T/A/Type/Confidence/window_1_1/agent/data.data"
+	for _, path := range []string{carryOn, other} {
+		if err := a.PutFile(context.Background(), path, []byte("x"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !models.IsTempFile(carryOn) {
+		t.Error("carried on data is kept for ever")
+	}
+	if got := (&Adapter{ttl: 48 * time.Hour}).timeToLive(root + carryOn); got != 48*time.Hour {
+		t.Errorf("a longer time to live becomes %v", got)
+	}
+	for age, want := range map[time.Duration]string{time.Hour: "carry-on", 27 * time.Hour: "carry-on", 29 * time.Hour: ""} {
+		written := time.Now().Add(-age)
+		if err := os.WriteFile(root+carryOn, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{carryOn, other} {
+			_ = os.Chtimes(root+path, written, written) // the other one is gone after the first time
+			a.removeExpired(root + path)
+		}
+		_, carryOnErr := os.Stat(root + carryOn)
+		if _, err := os.Stat(root + other); err == nil {
+			t.Errorf("%v: another temporary file is kept as well", age)
+		}
+		if got := carryOnErr == nil; got != (want != "") {
+			t.Errorf("%v: carried on data is kept: %v", age, got)
+		}
 	}
 }
 

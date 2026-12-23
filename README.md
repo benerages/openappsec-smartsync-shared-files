@@ -6,7 +6,7 @@
 
 Changes to upstream:
 
-- Temporary files are kept for 4 hours instead of 2 (`FILESYSTEM_DB_TTL`). SmartSync reads the data for the next window about 2 hours after writing it, so it was often just gone.
+- Temporary files are kept for 4 hours instead of 2 (`FILESYSTEM_DB_TTL`). SmartSync reads the data for the next window about 2 hours after writing it, so it was often just gone. Data with too few sources (`msrv/carry-on.data`) is kept for 28 hours, because our SmartSync looks for it in the windows of the last 24 hours.
 - A file that is written again is kept for the full time from then on.
 - A directory that the service may not read, such as `lost+found`, is left out of a list, and special characters in a prefix are taken literally.
 - A file that expires while a list is made no longer shortens the list or stops the service.

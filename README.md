@@ -14,6 +14,7 @@ Changes to upstream:
 - A file is written completely before it replaces the old one. With upstream, a full disk or a crash destroys what was learned, and others can read half a file.
 - A directory that is asked for and cannot be read is an error, not an empty list.
 - Temporary files also expire if the clock was wrong when they were written, and empty directories are removed.
+- The log level is `info`. Upstream uses `debug`, which writes everything that is learned into the log. `LOG_LEVEL=debug` turns it on again.
 - Built with current versions of Go and Alpine, and with updated libraries. Upstream uses Go 1.18 and Alpine 3.13, which no longer get fixes.
 - `.github/`: unit tests, a test of the running service, and the image.
 

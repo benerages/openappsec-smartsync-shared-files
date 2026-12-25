@@ -66,3 +66,7 @@ assert b"<KeyCount>1</KeyCount>" in body, body
 assert call("PUT", SMALL + WINDOW, state)[0] == 200, "the space is not free again"
 print("as expected")
 EOF
+
+# debug writes whole learning files into the log
+if docker logs "$name-storage" 2>&1 | grep -q '"eventLogLevel":"debug"'; then echo "the log has debug messages by default"; exit 1; fi
+docker logs "$name-storage" 2>&1 | grep -q '"eventLogLevel":"info"' || { echo "the log has no messages at all"; exit 1; }

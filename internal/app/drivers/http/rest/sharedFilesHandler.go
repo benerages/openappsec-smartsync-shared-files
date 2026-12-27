@@ -1,3 +1,5 @@
+// Changed in the fork of benerages, see README.md
+
 package rest
 
 import (
@@ -21,6 +23,11 @@ const (
 func (a *Adapter) PutFile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
+	if r.Method != http.MethodPut { // whatever the router says: this replaces a file
+		log.WithContext(ctx).Errorf("not a PUT but %v, nothing is written: %v", r.Method, path)
+		responses.HTTPReturn(ctx, w, http.StatusMethodNotAllowed, nil, true)
+		return
+	}
 	log.WithContextAndEventID(ctx, "67305fca-e3cb-4c3c-8537-fc633cc4742d").Infof("put file: %v", path)
 	defer r.Body.Close()
 	content, err := io.ReadAll(r.Body)

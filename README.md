@@ -12,6 +12,7 @@ Changes to upstream:
 - A file that expires while a list is made no longer shortens the list or stops the service.
 - Paths and prefixes of requests are checked.
 - A file is written completely before it replaces the old one. With upstream, a full disk or a crash destroys what was learned, and others can read half a file.
+- The routing of a request stays its own until its handler has ended, also after the timeout, and only a PUT writes a file.
 - A directory that is asked for and cannot be read is an error, not an empty list.
 - Temporary files also expire if the clock was wrong when they were written, and empty directories are removed.
 - The log level is `info`. Upstream uses `debug`, which writes everything that is learned into the log. `LOG_LEVEL=debug` turns it on again.

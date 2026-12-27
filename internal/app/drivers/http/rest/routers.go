@@ -1,3 +1,5 @@
+// Changed in the fork of benerages, see README.md
+
 package rest
 
 import (
@@ -21,9 +23,9 @@ const (
 	noTenantIDErrorBodyKey  = "no-tenant-id-error"
 )
 
-// newRouter returns a router including method, path, name, and handler
+// newRouter returns a router including method, path, name, and handler, with a timeout around it
 // the router object will parse the request and pass it to the proper function
-func (a *Adapter) newRouter(ctx context.Context) *chi.Mux {
+func (a *Adapter) newRouter(ctx context.Context) http.Handler {
 	router := chi.NewRouter()
 	log.AddContextField(ctxutils.ContextKeyCallingService)
 
@@ -32,12 +34,6 @@ func (a *Adapter) newRouter(ctx context.Context) *chi.Mux {
 	errorBodyAgentID := utils.CreateErrorBody(ctx, noAgentIDErrorBodyKey)
 	errorBodyProfileID := utils.CreateErrorBody(ctx, noProfileIDErrorBodyKey)
 	errorTenantBodyID := utils.CreateErrorBody(ctx, noTenantIDErrorBodyKey)
-
-	// set server timeout on requests
-	// in this project it is set to 15 seconds
-	// look at the NewHTTPAdapter function in server.go which loads
-	// the timeout as an environment variable
-	router.Use(middleware.Timeout(a.wait, errorBodyTimeout))
 
 	router.Group(func(router chi.Router) {
 
@@ -81,5 +77,12 @@ func (a *Adapter) newRouter(ctx context.Context) *chi.Mux {
 		})
 	})
 
-	return router
+	// set server timeout on requests
+	// in this project it is set to 15 seconds
+	// look at the NewHTTPAdapter function in server.go which loads
+	// the timeout as an environment variable
+	//
+	// It can answer before the handler has ended, and the routing of a request has to stay its own until then.
+	// So it is around the router and not one of its middlewares.
+	return middleware.Timeout(a.wait, errorBodyTimeout)(router)
 }

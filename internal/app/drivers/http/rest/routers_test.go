@@ -210,9 +210,9 @@ func TestRoutingStaysUntilTheHandlerHasEnded(t *testing.T) {
 	check(t, s, slices.Concat(read, written))
 }
 
-// The same with clients that go away, over connections, at the log level of the service.
+// The same over connections and with many requests at once, at the log level of the service.
 // The number of requests is fixed, so that the race detector needs little memory.
-func TestRequestsOfClientsThatHaveGoneDoNotDisturbOthers(t *testing.T) {
+func TestManyRequestsReachTheirOwnHandlers(t *testing.T) {
 	s, handler, _ := service(t, 10*time.Second, nil)
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -228,7 +228,7 @@ func TestRequestsOfClientsThatHaveGoneDoNotDisturbOthers(t *testing.T) {
 		_, _ = io.Copy(io.Discard, answer.Body)
 		return answer.StatusCode, answer.Body.Close()
 	}
-	// Connections of their own: a request also fails if it waits for a connection that a request which has gone asked for.
+	// Connections of their own, so that an error of a reader never becomes an error of a writer in the client.
 	reading := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: readers}}
 	writing := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: writers}}
 	defer reading.CloseIdleConnections()

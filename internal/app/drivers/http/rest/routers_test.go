@@ -310,7 +310,8 @@ func (m *messages) Write(line []byte) (int, error) {
 	if strings.HasPrefix(text, "Request duration:") {
 		text = "Request duration"
 	}
-	if text == "clean up root directory" { // from the start of the storage
+	// from the start of a storage, also of an earlier test, whose directory is gone
+	if text == "clean up root directory" || strings.HasPrefix(text, "cleanup skips ") {
 		return len(line), err
 	}
 	m.lock.Lock()
